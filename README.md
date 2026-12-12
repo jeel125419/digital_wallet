@@ -1,6 +1,6 @@
-# MERN Digital Wallet (ACID Transactions & Idempotency)
+# Digital Wallet
 
-A full-stack MERN (MongoDB, Express, React, Node.js) Digital Wallet featuring multi-document ACID transactions, optimistic/atomic balance guards, idempotent transfer retries, double-entry ledger traceability, and a dark-theme React + Tailwind CSS dashboard.
+A full-stack MERN (MongoDB, Express, React, Node.js) digital wallet application that supports adding money, peer-to-peer transfers, duplicate request protection, and transaction history tracking.
 
 ---
 
@@ -132,11 +132,13 @@ Base URL: `http://localhost:5000/api`
 
 ---
 
-## Design Note for 10M Users & 2,000 TPS
+## Design Note: Scaling to 10M Users & 2,000 Payments/Sec
 
-1. **Horizontal Sharding by `userId`:** Shard MongoDB `users` and `ledger` collections using a hashed shard key on `_id` / `userId` so single-account document locks and write throughput distribute evenly across shards without hot-spot bottlenecks.
-2. **Distributed Redis `SET NX` Idempotency Cache:** Place a Redis cluster in front of the transfer API using `SET idemp:<key> PENDING NX EX 86400` to absorb duplicate mobile retries and concurrent double-taps at sub-millisecond latency before hitting MongoDB.
-3. **Atomic `$gte` Guards & Deterministic Lock Ordering:** Keep `balance: { $gte: amount }` inside conditional atomic updates to prevent overdrafts, and acquire account updates/locks in deterministic ascending `userId` order (`min(from, to)` before `max(from, to)`) to eliminate circular deadlocks during bidirectional transfers.
-4. **Read Replicas for History Queries:** Route `GET /api/wallet/:userId/history` and reporting reads to secondary MongoDB read replicas (`readPreference=secondaryPreferred`) so heavy pagination scans never compete with primary shard write locks.
-5. **Kafka Event Bus for Async Side Effects:** Publish committed `TransferCompleted` events (via Change Streams or an outbox worker) to Kafka for push notifications, fraud scoring, and real-time analytics off the critical 2,000 TPS payment path.
-6. **Daily Ledger-vs-Balance Reconciliation Workers:** Run scheduled batch reconciliation jobs per shard verifying `SUM(CREDIT) - SUM(DEBIT) === user.balance` across all wallets, alerting immediately on any drift for 100% financial auditability.
+To scale this wallet from a single server to 10 million users and 2,000 transactions per second at peak, I would make the following changes:
+
+1. **Database Sharding by `userId`:** Split the `users` and `ledger` collections across multiple database shards using `userId` as the shard key so writes are spread evenly instead of hitting one server.
+2. **Redis for Idempotency Checks:** Store `Idempotency-Key` values in Redis with a 24-hour TTL (`SET NX`). Since mobile networks frequently retry requests, Redis catches duplicates in memory before they touch the main database.
+3. **Consistent Lock Ordering:** Always update the user document with the smaller `userId` first during a transfer (`min(fromUserId, toUserId)` before `max(...)`). This prevents deadlocks when two users pay each other at the exact same time.
+4. **Separate Read Replicas for History:** Send all `GET /history` and balance-check queries to read replicas so users viewing their past transactions don't slow down live payments on the primary database.
+5. **Queue for Non-Critical Tasks:** Push completed payment events to a message queue (like RabbitMQ or Kafka) to handle notifications and receipts in the background, keeping the payment API fast.
+6. **End-of-Day Reconciliation Script:** Run a nightly job that sums up every user's `CREDIT` and `DEBIT` ledger entries and checks that the total matches their current wallet balance, flagging any mismatch immediately.
